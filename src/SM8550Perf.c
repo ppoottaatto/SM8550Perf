@@ -29,6 +29,13 @@
 #define EPSS_XO_KHZ                 19200U
 #define EPSS_GPLL_HALF_KHZ          300000U
 
+/* TEMP TEST BUILD: when 1, pin every EPSS domain to its highest LUT state
+ * (Silver 2016 MHz, Gold 2803.2 MHz, Prime 3187.2 MHz incl. core_count==1 turbo row, L3 top)
+ * and bypass DVFS / thermal step-down while the display is on. */
+#ifndef SM8550PERF_TEST_LOCK_MAX
+#define SM8550PERF_TEST_LOCK_MAX 1  /* enabled in this temporary test branch */
+#endif
+
 #define TSENS_TM_SN_STATUS(n)       (0x00A0U + (n) * 4U)
 #define TSENS_SENSOR_VALID_BIT      (1U << 21)
 #define TSENS_TEMP_MASK             0x00000FFFU
@@ -502,6 +509,19 @@ static void vote_epss_level(PERF_EXT *ext, uint32_t domain, ULONG idx) {
     ext->current_level[domain] = idx;
 }
 
+#if SM8550PERF_TEST_LOCK_MAX
+static void lock_all_to_top(PERF_EXT *ext) {
+    for (uint32_t d = 0U; d < 4U; d++) {
+        ULONG top = 0U;
+        if (ext->lut_count[d] == 0U) continue;
+        for (ULONG i = 1U; i < ext->lut_count[d]; i++) {
+            if (ext->lut_khz[d][i] >= ext->lut_khz[d][top]) top = i;
+        }
+        if (ext->current_level[d] != top) vote_epss_level(ext, d, top);
+    }
+}
+#endif
+
 static void vote_l3_from_clusters(PERF_EXT *ext) {
     if (ext->lut_count[0] == 0U) return;
     ULONG req_l3_khz = 307200U;
@@ -787,6 +807,15 @@ static VOID NTAPI ThermalMonitorThread(PVOID Context) {
             continue;
         }
         ticks++;
+#if SM8550PERF_TEST_LOCK_MAX
+        lock_all_to_top(ext);
+        if ((ticks % 4U) == 1U) {
+            ext->max_temp_mc = update_cluster_stepwise_thermal(ext);
+        }
+#if PERF_VERBOSE_LOG
+        if ((ticks % 400U) == 0U) sample_and_log(ext);
+#endif
+#else
         ULONG prev_cool = ext->cluster_cool_st[1] + ext->cluster_cool_st[2] + ext->cluster_cool_st[3];
         /* Poll 14 CPU thermal zones every 100 ms when hot (>=80C or cooling active), else every 500 ms */
         ULONG therm_mod = (ext->max_temp_mc >= 80000 || prev_cool > 0U) ? 4U : 20U;
@@ -805,6 +834,7 @@ static VOID NTAPI ThermalMonitorThread(PVOID Context) {
         }
 #else
         (void)cur_cool; (void)prev_cool;
+#endif
 #endif
     }
     PsTerminateSystemThread(STATUS_SUCCESS);
@@ -861,6 +891,9 @@ static NTSTATUS DisplayStateCb(const void *SettingGuid, PVOID Value, ULONG Value
             /* Restore EPSS respecting active mainline step_wise cooling state on wake */
             ULONG u_pct = ext->user_ceiling_pct ? ext->user_ceiling_pct : 100U;
             apply_epss_pct(ext, u_pct);
+#if SM8550PERF_TEST_LOCK_MAX
+            lock_all_to_top(ext);
+#endif
             KeSetEvent(&ext->wake_ev, 0, FALSE);
 #if PERF_VERBOSE_LOG
             log_sleep_snapshot(ext, "EXIT");
@@ -946,6 +979,9 @@ static NTSTATUS PerfPnp(PDEVICE_OBJECT Dev, PIRP Irp) {
                 ext->user_ceiling_pct = 100U;
                 ext->thermal_zone = 0U;
                 apply_epss_pct(ext, 100U);
+#if SM8550PERF_TEST_LOCK_MAX
+                lock_all_to_top(ext);
+#endif
                 {
                     uint64_t wdt_st = 0;
                     uint64_t rc = gunyah_wdt_smc(GH_WDT_STATUS_SMC, &wdt_st);
