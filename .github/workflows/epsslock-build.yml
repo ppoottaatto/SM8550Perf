@@ -1,0 +1,38 @@
+name: epsslock-build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ test/epss-lock ]
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout SM8550Kit
+        uses: actions/checkout@v4
+        with:
+          repository: SharkyWoA/SM8550Kit
+          path: SM8550Kit
+      - name: Install clang/lld/osslsigncode
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang-18 lld-18 llvm-18 osslsigncode openssl
+      - name: Generate test signing certificate
+        run: |
+          mkdir -p cert
+          openssl req -x509 -newkey rsa:2048 -nodes -keyout cert/winsheng_test.key -out cert/winsheng_test.pem -days 3650 -sha256 -subj "/CN=WinShengTest2026" -addext "basicConstraints=critical,CA:FALSE" -addext "keyUsage=critical,digitalSignature" -addext "extendedKeyUsage=codeSigning"
+          openssl x509 -in cert/winsheng_test.pem -outform DER -out cert/winsheng_test.cer
+      - name: Build and sign EpssLock.sys
+        env:
+          WIN_CC: clang-18
+          WIN_LLD: lld-link-18
+          WIN_DLLTOOL: llvm-dlltool-18
+        run: |
+          python3 SM8550Kit/tools/win_arm64_build.py --name EpssLock --src src/EpssLock.c --out-dir out --cert-dir cert
+          ls -l out/pkg
+          sha256sum out/pkg/*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: EpssLock
+          path: out/pkg/
+          if-no-files-found: error
