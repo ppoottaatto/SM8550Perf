@@ -581,6 +581,7 @@ static void apply_epss_pct(PERF_EXT *ext, ULONG pct) {
  * 15.6 ms NT clock quantization noise) and run frequency-invariant Linux schedutil:
  *   next_khz = cur_khz * raw_util * 1.25 (with fast saturation ramp & smooth PELT-like decay),
  * reading settled EPSS_REG_DOMAIN_STATE BEFORE voting the next level so LMh telemetry is real. */
+#if !SM8550PERF_TEST_LOCK_MAX
 static void update_schedutil_epss(PERF_EXT *ext, ULONG ceiling_pct) {
     SYS_PROC_PERF_INFO cur[SM8550_MAX_CPUS];
     ULONG ret_len = 0;
@@ -713,6 +714,8 @@ static void update_schedutil_epss(PERF_EXT *ext, ULONG ceiling_pct) {
     /* Mainline sm8550.dtsi epss_l3 interconnect: driven strictly by active Silver/Gold/Prime OPPs */
     vote_l3_from_clusters(ext);
 }
+
+#endif /* !SM8550PERF_TEST_LOCK_MAX */
 
 static void sample_and_log(PERF_EXT *ext) {
     LONG peak = ext->max_temp_mc ? ext->max_temp_mc : update_cluster_stepwise_thermal(ext);
