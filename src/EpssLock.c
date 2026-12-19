@@ -33,7 +33,14 @@
 #define EPSS_GPLL_HALF_KHZ          300000U
 
 #define EPSSLOCK_IOCTL_GET_STATUS   0x80002000U
+#define EPSSLOCK_IOCTL_GET_LUT      0x80002004U
 #define EPSSLOCK_MAGIC              0x4B4C5045U /* EPLK */
+
+typedef struct _EPSS_LUT_OUT {
+    ULONG domain;
+    ULONG count;
+    ULONG rows[EPSS_MAX_LUT_ENTRIES];
+} EPSS_LUT_OUT, *PEPSS_LUT_OUT;
 
 typedef struct _EPSS_LOCK_STATUS {
     ULONG magic;
@@ -51,6 +58,7 @@ typedef struct _EPSS_LOCK_STATUS {
 
 static volatile void *g_epss[4];
 static ULONG g_lut_count[4];
+static uint32_t g_raw[4][EPSS_MAX_LUT_ENTRIES];
 static ULONG g_top_idx[4];
 static ULONG g_top_khz[4];
 static ULONG g_dcvs[4];
@@ -135,6 +143,24 @@ static NTSTATUS EpssDispatch(PDEVICE_OBJECT Dev, PIRP Irp) {
             o->ticks = (ULONG)__atomic_load_n(&g_ticks, __ATOMIC_RELAXED);
             o->stop = (ULONG)__atomic_load_n(&g_stop, __ATOMIC_RELAXED);
             info = sizeof(EPSS_LOCK_STATUS);
+        } else if (code == EPSSLOCK_IOCTL_GET_LUT) {
+            ULONG in_len = sl->Parameters.DeviceIoControl.InputBufferLength;
+            if (in_len >= sizeof(ULONG) && out_len >= sizeof(EPSS_LUT_OUT) && Irp->AssociatedIrp.SystemBuffer != NULL) {
+                ULONG d = *(ULONG *)Irp->AssociatedIrp.SystemBuffer;
+                if (d < 4U) {
+                    EPSS_LUT_OUT *o = (EPSS_LUT_OUT *)Irp->AssociatedIrp.SystemBuffer;
+                    ULONG cnt = g_lut_count[d];
+                    if (cnt > EPSS_MAX_LUT_ENTRIES) cnt = EPSS_MAX_LUT_ENTRIES;
+                    o->domain = d;
+                    o->count = cnt;
+                    for (ULONG k = 0U; k < cnt; k++) o->rows[k] = g_raw[d][k];
+                    info = sizeof(EPSS_LUT_OUT);
+                } else {
+                    st = STATUS_INVALID_PARAMETER;
+                }
+            } else {
+                st = STATUS_BUFFER_TOO_SMALL;
+            }
         } else if (code == EPSSLOCK_IOCTL_GET_STATUS) {
             st = STATUS_BUFFER_TOO_SMALL;
         } else {
@@ -208,6 +234,7 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) 
             uint32_t row = mmio_read32(g_epss[i], EPSS_REG_LUT_BASE + k * EPSS_REG_LUT_ROW_SIZE);
             ULONG khz = epss_lut_khz(row);
             if (k > 0U && khz == prev) break;
+            g_raw[i][k] = row;
             count = k + 1U;
             prev = khz;
             if (khz >= best_khz) {
