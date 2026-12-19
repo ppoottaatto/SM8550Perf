@@ -35,6 +35,7 @@
 #define EPSSLOCK_IOCTL_GET_STATUS   0x80002000U
 #define EPSSLOCK_IOCTL_GET_LUT      0x80002004U
 #define EPSSLOCK_IOCTL_SET_IDX      0x80002008U
+#define EPSSLOCK_IOCTL_LMH_OP       0x8000200CU
 #define EPSSLOCK_MAGIC              0x4B4C5045U /* EPLK */
 
 typedef struct _EPSS_LUT_OUT {
@@ -48,6 +49,19 @@ typedef struct _EPSS_SET_IDX_IN {
     ULONG idx;
     ULONG enable;
 } EPSS_SET_IDX_IN, *PEPSS_SET_IDX_IN;
+
+typedef struct _EPSS_LMH_IN {
+    ULONG domain;
+    ULONG action;   /* 0=query, 1=clear intr bit2, 2=write intr_clear value */
+    ULONG value;
+} EPSS_LMH_IN, *PEPSS_LMH_IN;
+
+typedef struct _EPSS_LMH_OUT {
+    ULONG intr_status;   /* 0x30c */
+    ULONG intr_clear;    /* 0x308 */
+    ULONG dom_state;     /* 0x20 */
+    ULONG perf_state;    /* 0x320 */
+} EPSS_LMH_OUT, *PEPSS_LMH_OUT;
 
 typedef struct _EPSS_LOCK_STATUS {
     ULONG magic;
@@ -170,6 +184,31 @@ static NTSTATUS EpssDispatch(PDEVICE_OBJECT Dev, PIRP Irp) {
                     } else {
                         st = STATUS_INVALID_PARAMETER;
                     }
+                } else {
+                    st = STATUS_INVALID_PARAMETER;
+                }
+            } else {
+                st = STATUS_BUFFER_TOO_SMALL;
+            }
+        } else if (code == EPSSLOCK_IOCTL_LMH_OP) {
+            ULONG in_len = sl->Parameters.DeviceIoControl.InputBufferLength;
+            if (in_len >= sizeof(EPSS_LMH_IN) && out_len >= sizeof(EPSS_LMH_OUT) && Irp->AssociatedIrp.SystemBuffer != NULL) {
+                EPSS_LMH_IN in;
+                in = *(EPSS_LMH_IN *)Irp->AssociatedIrp.SystemBuffer;
+                if (in.domain < 4U && g_epss[in.domain] && g_enabled[in.domain]) {
+                    volatile void *base = g_epss[in.domain];
+                    if (in.action == 1U) {
+                        uint32_t v = mmio_read32(base, 0x308U);
+                        mmio_write32(base, 0x308U, v | (1U << 2));
+                    } else if (in.action == 2U) {
+                        mmio_write32(base, 0x308U, in.value);
+                    }
+                    EPSS_LMH_OUT *o = (EPSS_LMH_OUT *)Irp->AssociatedIrp.SystemBuffer;
+                    o->intr_status = mmio_read32(base, 0x30CU);
+                    o->intr_clear = mmio_read32(base, 0x308U);
+                    o->dom_state = mmio_read32(base, EPSS_REG_DOMAIN_STATE);
+                    o->perf_state = mmio_read32(base, EPSS_REG_PERF_STATE);
+                    info = sizeof(EPSS_LMH_OUT);
                 } else {
                     st = STATUS_INVALID_PARAMETER;
                 }
