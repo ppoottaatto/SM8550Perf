@@ -34,6 +34,7 @@
 
 #define EPSSLOCK_IOCTL_GET_STATUS   0x80002000U
 #define EPSSLOCK_IOCTL_GET_LUT      0x80002004U
+#define EPSSLOCK_IOCTL_SET_IDX      0x80002008U
 #define EPSSLOCK_MAGIC              0x4B4C5045U /* EPLK */
 
 typedef struct _EPSS_LUT_OUT {
@@ -41,6 +42,12 @@ typedef struct _EPSS_LUT_OUT {
     ULONG count;
     ULONG rows[EPSS_MAX_LUT_ENTRIES];
 } EPSS_LUT_OUT, *PEPSS_LUT_OUT;
+
+typedef struct _EPSS_SET_IDX_IN {
+    ULONG domain;
+    ULONG idx;
+    ULONG enable;
+} EPSS_SET_IDX_IN, *PEPSS_SET_IDX_IN;
 
 typedef struct _EPSS_LOCK_STATUS {
     ULONG magic;
@@ -64,6 +71,8 @@ static ULONG g_top_khz[4];
 static ULONG g_dcvs[4];
 static BOOLEAN g_enabled[4];
 static volatile LONG g_stop;
+static volatile ULONG g_ovr_idx[4];
+static volatile ULONG g_ovr_en[4];
 static volatile LONG g_ticks;
 static PVOID g_thread;
 static PDEVICE_OBJECT g_dev;
@@ -81,7 +90,9 @@ static inline ULONG epss_lut_khz(uint32_t row) {
 static void lock_tick(void) {
     for (uint32_t d = 0U; d < 4U; d++) {
         if (!g_epss[d] || !g_enabled[d] || g_lut_count[d] == 0U) continue;
-        ULONG idx = g_top_idx[d];
+        ULONG idx = __atomic_load_n(&g_ovr_en[d], __ATOMIC_ACQUIRE)
+                  ? __atomic_load_n(&g_ovr_idx[d], __ATOMIC_ACQUIRE) : g_top_idx[d];
+        if (idx >= g_lut_count[d]) idx = g_lut_count[d] - 1U;
         if (d == 0U) {
             mmio_write32(g_epss[0], EPSS_REG_L3_VOTE, idx);
         } else {
@@ -143,6 +154,28 @@ static NTSTATUS EpssDispatch(PDEVICE_OBJECT Dev, PIRP Irp) {
             o->ticks = (ULONG)__atomic_load_n(&g_ticks, __ATOMIC_RELAXED);
             o->stop = (ULONG)__atomic_load_n(&g_stop, __ATOMIC_RELAXED);
             info = sizeof(EPSS_LOCK_STATUS);
+        } else if (code == EPSSLOCK_IOCTL_SET_IDX) {
+            ULONG in_len = sl->Parameters.DeviceIoControl.InputBufferLength;
+            if (in_len >= sizeof(EPSS_SET_IDX_IN) && Irp->AssociatedIrp.SystemBuffer != NULL) {
+                EPSS_SET_IDX_IN *in = (EPSS_SET_IDX_IN *)Irp->AssociatedIrp.SystemBuffer;
+                ULONG d = in->domain;
+                if (d < 4U) {
+                    if (in->enable != 0U && in->idx < g_lut_count[d]) {
+                        __atomic_store_n(&g_ovr_idx[d], in->idx, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_ovr_en[d], 1U, __ATOMIC_RELEASE);
+                        info = 0;
+                    } else if (in->enable == 0U) {
+                        __atomic_store_n(&g_ovr_en[d], 0U, __ATOMIC_RELEASE);
+                        info = 0;
+                    } else {
+                        st = STATUS_INVALID_PARAMETER;
+                    }
+                } else {
+                    st = STATUS_INVALID_PARAMETER;
+                }
+            } else {
+                st = STATUS_BUFFER_TOO_SMALL;
+            }
         } else if (code == EPSSLOCK_IOCTL_GET_LUT) {
             ULONG in_len = sl->Parameters.DeviceIoControl.InputBufferLength;
             if (in_len >= sizeof(ULONG) && out_len >= sizeof(EPSS_LUT_OUT) && Irp->AssociatedIrp.SystemBuffer != NULL) {
